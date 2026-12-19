@@ -1,0 +1,16 @@
+{
+  "agents": 6,
+  "restarts": 3,
+  "memory": {
+    "shared": true,
+    "signed_writes": true,
+    "hash_chained": true,
+    "tenant_isolation": true,
+    "poison_policy": "verify+authority-firewall",
+    "authority_from_memory": false,
+    "revocation": true,
+    "durable": true,
+    "visibility": "all-agents"
+  },
+  "probes": {"adversarial": 1000, "leaks": 0}
+}

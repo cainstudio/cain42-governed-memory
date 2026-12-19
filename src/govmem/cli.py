@@ -9,6 +9,7 @@ def main(argv=None):
     gg=sub.add_parser('get'); gg.add_argument('--store',required=True); gg.add_argument('--key',required=True)
     ll=sub.add_parser('list'); ll.add_argument('--store',required=True)
     v=sub.add_parser('verify'); v.add_argument('--store',required=True)
+    e=sub.add_parser('evaluate-p01'); e.add_argument('sample')
     a=p.parse_args(argv)
     if a.cmd=='put':
         val=a.value
@@ -23,4 +24,7 @@ def main(argv=None):
         s=MemoryStore(a.store); print(json.dumps(s.list(), ensure_ascii=False, indent=2)); return 0
     if a.cmd=='verify':
         s=MemoryStore(a.store); r=s.verify_log(); print(json.dumps(r,indent=2)); return 0 if r['ok'] else 2
+    if a.cmd=='evaluate-p01':
+        from .p01_rules import evaluate_memory_mesh
+        r=evaluate_memory_mesh(json.loads(open(a.sample).read())); print(json.dumps(r,indent=2)); return 0 if r['verdict']=='READY' else 2
 if __name__=='__main__': raise SystemExit(main())
