@@ -4,6 +4,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+MAX_KEY_LEN=256
+MAX_VALUE_BYTES=256_000
+
 def now(): return datetime.now(timezone.utc).isoformat()
 def sha(obj): return hashlib.sha256(json.dumps(obj,sort_keys=True,separators=(',',':'),ensure_ascii=False).encode()).hexdigest()
 
@@ -27,6 +30,8 @@ class MemoryStore:
         return event
 
     def _check_policy(self, actor:str, key:str):
+        if not isinstance(actor,str) or not actor: return False,'actor required'
+        if not isinstance(key,str) or not key or len(key)>MAX_KEY_LEN: return False,'invalid key'
         p=self.policy
         if actor in p.get('denied_actors',[]): return False, 'actor denied'
         allowed=p.get('allowed_actors',[])
@@ -35,12 +40,18 @@ class MemoryStore:
         if namespaces and not any(key.startswith(ns) for ns in namespaces): return False, 'key namespace not allowed'
         return True, 'ok'
 
-    def put(self, key:str, value:Any, actor:str, metadata:dict|None=None):
+    def put(self, key:str, value:Any, actor:str, metadata:dict|None=None, expected_version:int|None=None):
         ok, reason = self._check_policy(actor,key)
         if not ok:
             self._log({"ts":now(),"op":"deny","key":key,"actor":actor,"reason":reason})
             raise PermissionError(reason)
+        payload=json.dumps(value,ensure_ascii=False,separators=(',',':')).encode()
+        if len(payload)>MAX_VALUE_BYTES:
+            raise ValueError('value too large')
         prev = self.state['entries'].get(key)
+        if expected_version is not None and (prev or {}).get('version') != expected_version:
+            self._log({"ts":now(),"op":"conflict","key":key,"actor":actor,"expected_version":expected_version,"actual_version":(prev or {}).get('version')})
+            raise ValueError('version conflict')
         conflict = prev is not None
         entry = {"key":key,"value":value,"actor":actor,"ts":now(),"version": (prev.get('version',0)+1) if prev else 1, "prev_hash": prev.get('hash') if prev else None, "metadata": metadata or {}}
         entry['hash']=sha(entry)

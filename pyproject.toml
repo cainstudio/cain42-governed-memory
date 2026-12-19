@@ -3,7 +3,7 @@ requires = ["setuptools>=68","wheel"]
 build-backend = "setuptools.build_meta"
 [project]
 name = "cain42-governed-memory"
-version = "0.1.0"
+version = "0.2.0"
 description = "CAIN-42 Governed Memory (Open Core): provenance-aware agent memory with write policies and audit log."
 readme = "README.md"
 requires-python = ">=3.10"

@@ -10,6 +10,7 @@ def main(argv=None):
     ll=sub.add_parser('list'); ll.add_argument('--store',required=True)
     v=sub.add_parser('verify'); v.add_argument('--store',required=True)
     e=sub.add_parser('evaluate-p01'); e.add_argument('sample')
+    sv=sub.add_parser('serve'); sv.add_argument('--store',required=True); sv.add_argument('--host',default='127.0.0.1'); sv.add_argument('--port',type=int,default=8787); sv.add_argument('--token')
     a=p.parse_args(argv)
     if a.cmd=='put':
         val=a.value
@@ -27,4 +28,8 @@ def main(argv=None):
     if a.cmd=='evaluate-p01':
         from .p01_rules import evaluate_memory_mesh
         r=evaluate_memory_mesh(json.loads(open(a.sample).read())); print(json.dumps(r,indent=2)); return 0 if r['verdict']=='READY' else 2
+    if a.cmd=='serve':
+        from .api import serve
+        print(json.dumps({'ok':True,'host':a.host,'port':a.port,'store':a.store}))
+        serve(a.store, host=a.host, port=a.port, token=a.token); return 0
 if __name__=='__main__': raise SystemExit(main())
