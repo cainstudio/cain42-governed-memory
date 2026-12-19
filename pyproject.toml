@@ -1,0 +1,18 @@
+[build-system]
+requires = ["setuptools>=68","wheel"]
+build-backend = "setuptools.build_meta"
+[project]
+name = "cain42-governed-memory"
+version = "0.1.0"
+description = "CAIN-42 Governed Memory (Open Core): provenance-aware agent memory with write policies and audit log."
+readme = "README.md"
+requires-python = ">=3.10"
+license = {text = "Apache-2.0"}
+authors = [{name="FIRME AI CORPORATION"}]
+dependencies = []
+[project.scripts]
+govmem = "govmem.cli:main"
+[tool.setuptools]
+package-dir = {"" = "src"}
+[tool.setuptools.packages.find]
+where = ["src"]
