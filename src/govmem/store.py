@@ -13,9 +13,34 @@ MAX_VALUE_BYTES=256_000
 def now(): return datetime.now(timezone.utc).isoformat()
 def sha(obj): return hashlib.sha256(json.dumps(obj,sort_keys=True,separators=(',',':'),ensure_ascii=False).encode()).hexdigest()
 
+# Characters that show nothing but are not spaces. Marks (Mn, Me) and format characters (Cf, Cc) are dropped as well.
+BLANK = {'\u115f', '\u1160', '\u17b4', '\u17b5', '\u180e', '\u2060', '\u2800', '\u3164', '\ufeff'}
+# Letters that look like an ASCII letter but are not named after one. Letters named "... LETTER X" are found automatically.
+LOOKS_LIKE = {'\u0251': 'a', '\u0131': 'i', '\u0237': 'j', '\u0261': 'g', '\u0269': 'i', '\u026a': 'i', '\u0280': 'r',
+              '\u029f': 'l', '\u0274': 'n', '\u028f': 'y', '\u0299': 'b', '\u0262': 'g', '\u029c': 'h', '\u029e': 'k',
+              '\u0279': 'r', '\u0250': 'a', '\u0254': 'c', '\u025b': 'e', '\u028b': 'v', '\u028c': 'v', '\u025c': 'e',
+              '\u0283': 's', '\u0282': 's', '\u01ad': 't', '\u0185': 'b', '\u03bf': 'o', '\u03c1': 'p', '\u03c5': 'u',
+              '\u0585': 'o', '\u0581': 'g', '\u0578': 'n', '\u057d': 'u', '\u0584': 'f', '\u13a0': 'd', '\u13de': 'l'}
+
+def _letter(c):
+    """The ASCII letter this character imitates, or the character itself."""
+    if c in LOOKS_LIKE: return LOOKS_LIKE[c]
+    m = re.search(r'\bLETTER ([A-Z])$', unicodedata.name(c, ''))
+    return m.group(1).lower() if m else c
+
+def _skeleton(value) -> str:
+    """One spelling for names that look alike: compatibility forms joined, invisible characters and marks removed,
+    look-alike letters written as the ASCII letter they imitate, case removed.
+    It catches the imitations in LOOKS_LIKE and every letter named after an ASCII letter, for example Cyrillic a and e.
+    A name written wholly in another script, say Greek, stays a different name. Names are not proof of identity."""
+    if not isinstance(value, str): return ''
+    text = unicodedata.normalize('NFKC', value)
+    kept = [c for c in text if unicodedata.category(c) not in ('Cf', 'Cc', 'Cs', 'Co', 'Cn', 'Mn', 'Me') and c not in BLANK]
+    return ''.join(_letter(c) for c in kept).strip().casefold()
+
 def _plain(text) -> str:
-    """One spelling: compatibility forms joined, invisible characters and outer spaces removed."""
-    return ''.join(c for c in unicodedata.normalize('NFKC', str(text)) if unicodedata.category(c) not in ('Cf','Cc')).strip()
+    """The text as it is seen: compatibility forms joined, invisible characters and outer spaces removed."""
+    return ''.join(c for c in unicodedata.normalize('NFKC', str(text)) if unicodedata.category(c) not in ('Cf', 'Cc') and c not in BLANK).strip()
 
 def _mixed(text) -> bool:
     """Latin, Greek or Cyrillic letters mixed inside one word: the usual look-alike trick. A word wholly in another alphabet is not caught."""
@@ -76,10 +101,10 @@ class MemoryStore:
     def _check_policy(self, actor:str, key:str):
         if not isinstance(actor,str) or not actor: return False,'actor required'
         if not isinstance(key,str) or not key or len(key)>MAX_KEY_LEN: return False,'invalid key'
-        if key!=_plain(key) or _mixed(key) or {'.','..'} & set(re.split(r'[/\\]',key)): return False,'invalid key'
+        if key!=_plain(key) or _mixed(key) or _skeleton(key)!=key.casefold() or {'.','..'} & set(re.split(r'[/\\]',key)): return False,'invalid key'
         if not _plain(actor) or _mixed(actor): return False,'invalid actor'
         p=self.policy
-        same=lambda name: _plain(name).casefold()
+        same=_skeleton
         if same(actor) in map(same, p.get('denied_actors',[])): return False, 'actor denied'
         allowed=p.get('allowed_actors',[])
         if allowed and actor not in allowed: return False, 'actor not in allowed_actors'
