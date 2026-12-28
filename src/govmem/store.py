@@ -13,6 +13,12 @@ MAX_VALUE_BYTES=256_000
 def now(): return datetime.now(timezone.utc).isoformat()
 def sha(obj): return hashlib.sha256(json.dumps(obj,sort_keys=True,separators=(',',':'),ensure_ascii=False).encode()).hexdigest()
 
+def _inside(key, ns):
+    """A namespace ends at a separator: 'tenant1' covers 'tenant1/x' and 'tenant1:x', not 'tenant10/x'."""
+    if not key.startswith(ns): return False
+    word=lambda c: c.isalnum() or c in '_-'
+    return len(key)==len(ns) or not ns or not (word(ns[-1]) and word(key[len(ns)]))
+
 class MemoryStore:
     def __init__(self, path: str|Path, log_path: str|Path|None=None, policy: dict|None=None):
         self.path = Path(path)
@@ -61,11 +67,13 @@ class MemoryStore:
         if not isinstance(actor,str) or not actor: return False,'actor required'
         if not isinstance(key,str) or not key or len(key)>MAX_KEY_LEN: return False,'invalid key'
         p=self.policy
-        if actor in p.get('denied_actors',[]): return False, 'actor denied'
+        same=lambda name: str(name).strip().casefold()
+        if same(actor) in map(same, p.get('denied_actors',[])): return False, 'actor denied'
         allowed=p.get('allowed_actors',[])
         if allowed and actor not in allowed: return False, 'actor not in allowed_actors'
         namespaces=p.get('namespaces',[])
-        if namespaces and not any(key.startswith(ns) for ns in namespaces): return False, 'key namespace not allowed'
+        if namespaces and not any(_inside(key, ns) for ns in namespaces): return False, 'key namespace not allowed'
+        if p.get('default')=='deny' and not allowed and not namespaces: return False, 'denied by default'
         return True, 'ok'
 
     def put(self, key:str, value:Any, actor:str, metadata:dict|None=None, expected_version:int|None=None):
