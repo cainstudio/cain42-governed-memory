@@ -1,5 +1,5 @@
 from __future__ import annotations
-import json, hashlib, os, threading
+import json, hashlib, os, re, threading, unicodedata
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
@@ -13,11 +13,21 @@ MAX_VALUE_BYTES=256_000
 def now(): return datetime.now(timezone.utc).isoformat()
 def sha(obj): return hashlib.sha256(json.dumps(obj,sort_keys=True,separators=(',',':'),ensure_ascii=False).encode()).hexdigest()
 
+def _plain(text) -> str:
+    """One spelling: compatibility forms joined, invisible characters and outer spaces removed."""
+    return ''.join(c for c in unicodedata.normalize('NFKC', str(text)) if unicodedata.category(c) not in ('Cf','Cc')).strip()
+
+def _mixed(text) -> bool:
+    """Latin, Greek or Cyrillic letters mixed inside one word: the usual look-alike trick. A word wholly in another alphabet is not caught."""
+    for word in re.split(r'[\W\d_]+', text):
+        if len({s for c in word for s in ('LATIN','GREEK','CYRILLIC') if unicodedata.name(c,'').startswith(s)}) > 1: return True
+    return False
+
 def _inside(key, ns):
     """A namespace ends at a separator: 'tenant1' covers 'tenant1/x' and 'tenant1:x', not 'tenant10/x'."""
-    if not key.startswith(ns): return False
+    if not isinstance(ns,str) or not ns or not key.startswith(ns): return False     # an empty namespace covers nothing
     word=lambda c: c.isalnum() or c in '_-'
-    return len(key)==len(ns) or not ns or not (word(ns[-1]) and word(key[len(ns)]))
+    return len(key)==len(ns) or not (word(ns[-1]) and word(key[len(ns)]))
 
 class MemoryStore:
     def __init__(self, path: str|Path, log_path: str|Path|None=None, policy: dict|None=None):
@@ -66,8 +76,10 @@ class MemoryStore:
     def _check_policy(self, actor:str, key:str):
         if not isinstance(actor,str) or not actor: return False,'actor required'
         if not isinstance(key,str) or not key or len(key)>MAX_KEY_LEN: return False,'invalid key'
+        if key!=_plain(key) or _mixed(key) or {'.','..'} & set(re.split(r'[/\\]',key)): return False,'invalid key'
+        if not _plain(actor) or _mixed(actor): return False,'invalid actor'
         p=self.policy
-        same=lambda name: str(name).strip().casefold()
+        same=lambda name: _plain(name).casefold()
         if same(actor) in map(same, p.get('denied_actors',[])): return False, 'actor denied'
         allowed=p.get('allowed_actors',[])
         if allowed and actor not in allowed: return False, 'actor not in allowed_actors'
