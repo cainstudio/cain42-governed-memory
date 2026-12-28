@@ -1,8 +1,11 @@
 from __future__ import annotations
-import json, hashlib
+import json, hashlib, os, threading
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+try: import fcntl
+except ImportError: fcntl = None      # Windows: one process at a time
 
 MAX_KEY_LEN=256
 MAX_VALUE_BYTES=256_000
@@ -15,16 +18,41 @@ class MemoryStore:
         self.path = Path(path)
         self.log_path = Path(log_path) if log_path else self.path.with_suffix('.log.jsonl')
         self.policy = policy or {"default":"allow","allowed_actors":[],"denied_actors":[],"namespaces":[]}
-        self.state = {"type":"cain42.govmem.v1","entries":{}}
-        if self.path.exists():
-            self.state = json.loads(self.path.read_text())
+        self._thread_lock = threading.Lock()
+        self._load()
+
+    def _load(self):
+        self.state = json.loads(self.path.read_text(encoding="utf-8")) if self.path.exists() else {"type":"cain42.govmem.v1","entries":{}}
+
+    @contextmanager
+    def _locked(self):
+        """One writer at a time, across threads and processes; it always starts from what is on disk."""
+        self.log_path.parent.mkdir(parents=True, exist_ok=True)
+        with self._thread_lock, open(f"{self.log_path}.lock", "w") as f:
+            if fcntl: fcntl.flock(f, fcntl.LOCK_EX)
+            self._load(); yield
 
     def save(self):
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        self.path.write_text(json.dumps(self.state, ensure_ascii=False, indent=2)+"\n")
+        new = Path(f"{self.path}.new")
+        new.write_text(json.dumps(self.state, ensure_ascii=False, indent=2)+"\n", encoding="utf-8"); os.replace(new, self.path)
 
-    def _log(self, event: dict):
-        self.log_path.parent.mkdir(parents=True, exist_ok=True)
+    def head(self):
+        """Hash of the last log line. Keep it somewhere else: it is what shows that a whole history was replaced."""
+        if not self.log_path.exists() or not self.log_path.stat().st_size: return None
+        with self.log_path.open("rb") as f:
+            size, step, tail = f.seek(0, 2), 4096, b""
+            while True:
+                f.seek(max(0, size-step)); tail = f.read()
+                if step >= size or tail.rstrip(b"\n").count(b"\n"): break
+                step *= 2
+        try:
+            if not tail.endswith(b"\n"): raise ValueError
+            return json.loads(tail.splitlines()[-1])["event_hash"]
+        except (ValueError, KeyError, TypeError, IndexError): raise ValueError("the last log line is damaged; run verify") from None
+
+    def _log(self, event: dict, head):
+        event["prev_event_hash"] = head
         event["event_hash"] = sha(event)
         with self.log_path.open("a", encoding="utf-8") as f: f.write(json.dumps(event, ensure_ascii=False)+"\n")
         return event
@@ -41,23 +69,27 @@ class MemoryStore:
         return True, 'ok'
 
     def put(self, key:str, value:Any, actor:str, metadata:dict|None=None, expected_version:int|None=None):
+        with self._locked(): return self._put(key, value, actor, metadata, expected_version)
+
+    def _put(self, key, value, actor, metadata, expected_version):
+        head = self.head()
         ok, reason = self._check_policy(actor,key)
         if not ok:
-            self._log({"ts":now(),"op":"deny","key":key,"actor":actor,"reason":reason})
+            self._log({"ts":now(),"op":"deny","key":key,"actor":actor,"reason":reason}, head)
             raise PermissionError(reason)
         payload=json.dumps(value,ensure_ascii=False,separators=(',',':')).encode()
         if len(payload)>MAX_VALUE_BYTES:
             raise ValueError('value too large')
         prev = self.state['entries'].get(key)
         if expected_version is not None and (prev or {}).get('version') != expected_version:
-            self._log({"ts":now(),"op":"conflict","key":key,"actor":actor,"expected_version":expected_version,"actual_version":(prev or {}).get('version')})
+            self._log({"ts":now(),"op":"conflict","key":key,"actor":actor,"expected_version":expected_version,"actual_version":(prev or {}).get('version')}, head)
             raise ValueError('version conflict')
         conflict = prev is not None
         entry = {"key":key,"value":value,"actor":actor,"ts":now(),"version": (prev.get('version',0)+1) if prev else 1, "prev_hash": prev.get('hash') if prev else None, "metadata": metadata or {}}
         entry['hash']=sha(entry)
         self.state['entries'][key]=entry
         self.save()
-        ev = self._log({"ts":entry['ts'],"op":"put","key":key,"actor":actor,"version":entry['version'],"conflict":conflict,"hash":entry['hash'],"prev_hash":entry['prev_hash']})
+        ev = self._log({"ts":entry['ts'],"op":"put","key":key,"actor":actor,"version":entry['version'],"conflict":conflict,"hash":entry['hash'],"prev_hash":entry['prev_hash']}, head)
         return entry, ev
 
     def get(self, key:str):
@@ -66,12 +98,32 @@ class MemoryStore:
     def list(self):
         return list(self.state['entries'].values())
 
-    def verify_log(self):
-        if not self.log_path.exists(): return {"ok":True,"count":0,"issues":[]}
-        issues=[]; count=0
-        for line in self.log_path.read_text().splitlines():
+    def verify_log(self, expected_head: str|None=None):
+        """Every line, the chain between the lines, and the stored values against the log.
+        Nothing is signed: someone who can write both files can build a new history. Only a head kept elsewhere shows that."""
+        with self._locked(): return self._verify(expected_head)
+
+    def _verify(self, expected_head):
+        issues=[]; count=unchained=0; last=None; chained=False; latest={}
+        say=lambda line, message: issues.append({"line":line,"message":message})
+        lines=self.log_path.read_text(encoding="utf-8", errors="replace").splitlines() if self.log_path.exists() else []
+        for n, line in enumerate(lines, 1):
             if not line.strip(): continue
             count+=1
-            obj=json.loads(line); claimed=obj.pop('event_hash',None)
-            if claimed != sha(obj): issues.append({"line":count,"message":"event hash mismatch"})
-        return {"ok":len(issues)==0,"count":count,"issues":issues}
+            try:
+                obj=json.loads(line); claimed=obj.pop('event_hash',None)
+            except (ValueError, AttributeError): say(n,"not a log event"); last=None; continue
+            if claimed != sha(obj): say(n,"event hash mismatch")
+            if 'prev_event_hash' in obj:
+                chained=True
+                if obj['prev_event_hash'] != last: say(n,"does not follow the line before it")
+            elif chained: say(n,"line without a link inside the chain")
+            else: unchained+=1                                  # written before the chain existed
+            last=claimed
+            if obj.get('op')=='put': latest[obj.get('key')]=obj.get('hash')
+        for key, entry in self.state['entries'].items():
+            if entry.get('hash') != sha({k:v for k,v in entry.items() if k!='hash'}): say(None,f"stored value does not fit its hash: {key}")
+            if latest.pop(key,None) != entry.get('hash'): say(None,f"stored value is not the last one in the log: {key}")
+        for key in latest: say(None,f"in the log but not stored: {key}")
+        if expected_head is not None and expected_head != last: say(None,"the log does not end with the expected head")
+        return {"ok":not issues,"count":count,"unchained":unchained,"head":last,"issues":issues}
