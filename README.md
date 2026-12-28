@@ -22,8 +22,10 @@ govmem serve --store mem.json --host 127.0.0.1 --port 8787 --token secret
 ## Role, tests and limits
 
 - **Role:** a small memory for agents with a history that can be checked. It works on its own.
-- **Tests:** 23, of which 17 are attacks and edge cases. Run `pip install -e . pytest && pytest`.
+- **Tests:** 32, most of them attacks and edge cases. Run `pip install -e . pytest && pytest`.
 - **Fixed on 28 December 2026:** `govmem verify` checked each log line alone. Removed or reordered lines and changed stored values passed. Now every line names the one before it, and the stored values are compared with the log. Older logs still work; their lines are counted as `unchained`.
+- **Also fixed, found while preparing Scan 15:** the namespace `tenant1` also covered `tenant10/...`; `"default": "deny"` had no effect; a denied actor could write under another spelling (`Eve ` for `eve`).
+- **Still open:** reading needs no permission, the policy covers writes only. A process killed in the middle of a write can leave the log one line behind the stored values; `verify` reports it, nothing repairs it. Refused writes cut from the end of the log are noticed only with a head kept elsewhere.
 - **Still open:** nothing is signed. Someone who can write both files can build a completely new history. To notice that, keep the `head` that `verify` prints somewhere else and pass it with `--head`. Actor names are believed as given.
 
 **Independent checks: none.** All tests are our own. What FIRME AI claims about CAIN-42, with evidence and failures, is kept in one place: [status](https://github.com/cainstudio/cain-42-public-evidence/blob/main/README.md). This repository holds no result of the CAIN-42 research.
