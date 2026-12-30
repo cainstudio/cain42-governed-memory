@@ -41,12 +41,18 @@ def _keeps(mark, base) -> bool:
     script = unicodedata.name(mark, '').split(' ')[0]
     return script not in ('', 'COMBINING', 'VARIATION', 'ARABIC', 'HEBREW') and unicodedata.name(base, '').startswith(script + ' ')
 
+# Cc controls that str.split() treats as whitespace but must be removed, not
+# turned into spaces (S18-01: U+001C..U+001F and U+0085).
+_CC_SPLIT_WS = frozenset('\x1c\x1d\x1e\x1f\x85')
+
 def _skeleton(value, accents=True) -> str:
     """One spelling for names that look alike: compatibility forms resolved, accents, other marks and invisible characters removed,
     look-alike letters written as the ASCII letter they imitate, case removed.
     It catches the imitations in LOOKS_LIKE and every letter named after an ASCII letter, for example Cyrillic a and e.
     Letters outside the tables, digits (b0b) and letter pairs (rn for m) stay different. Names are not proof of identity."""
     if not isinstance(value, str): return ''
+    if accents:
+        value = ''.join(c for c in value if c not in _CC_SPLIT_WS)
     text = unicodedata.normalize('NFKD' if accents else 'NFKC', ' '.join(value.split()) if accents else value)      # NFKC would join letter and accent again, and the accent would stay
     kept, base = [], ' '
     for c in text.casefold():
