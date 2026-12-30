@@ -21,22 +21,42 @@ LOOKS_LIKE = {'\u0251': 'a', '\u0131': 'i', '\u0237': 'j', '\u0261': 'g', '\u026
               '\u0279': 'r', '\u0250': 'a', '\u0254': 'c', '\u025b': 'e', '\u028b': 'v', '\u028c': 'v', '\u025c': 'e',
               '\u0283': 's', '\u0282': 's', '\u01ad': 't', '\u0185': 'b', '\u03bf': 'o', '\u03c1': 'p', '\u03c5': 'u',
               '\u0585': 'o', '\u0581': 'g', '\u0578': 'n', '\u057d': 'u', '\u0584': 'f', '\u13a0': 'd', '\u13de': 'l'}
+# Cyrillic and Greek letters that look like an ASCII letter, small or capital, although their name does not say so (Cyrillic e is called IE),
+# joined letters, and signs that look like - or '. Used for names, not for keys.
+TWINS = {'\u0435': 'e', '\u0441': 'c', '\u0440': 'p', '\u0445': 'x', '\u0443': 'y', '\u0455': 's', '\u0458': 'j', '\u0501': 'd', '\u04bb': 'h', '\u04cf': 'l',
+         '\u051b': 'q', '\u051d': 'w', '\u0432': 'b', '\u043a': 'k', '\u043c': 'm', '\u043d': 'h', '\u0442': 't',
+         '\u03b1': 'a', '\u03b2': 'b', '\u03b5': 'e', '\u03b6': 'z', '\u03b7': 'h', '\u03b9': 'i', '\u03ba': 'k', '\u03bc': 'm', '\u03bd': 'n', '\u03c4': 't', '\u03c7': 'x',
+         '\u0275': 'o', '\u00e6': 'ae', '\u0153': 'oe', '\u2212': '-', '\u02d7': '-', '\u2018': "'", '\u2019': "'", '\u201b': "'", '\u02bc': "'", '\u02b9': "'", '\u2032': "'", '`': "'"}
 
-def _letter(c):
-    """The ASCII letter this character imitates, or the character itself."""
+def _letter(c, accents=True):
+    """The ASCII letter this character imitates, or the character itself. accents: also a letter with a stroke or hook, such as o with stroke."""
+    if accents and c in TWINS: return TWINS[c]
+    if accents and unicodedata.category(c) == 'Pd': return '-'
     if c in LOOKS_LIKE: return LOOKS_LIKE[c]
-    m = re.search(r'\bLETTER ([A-Z])$', unicodedata.name(c, ''))
-    return m.group(1).lower() if m else c
+    m = re.search(r'\bLETTER ([A-Z])( WITH .+)?$', unicodedata.name(c, ''))
+    return m.group(1).lower() if m and (accents or not m.group(2)) else c
 
-def _skeleton(value) -> str:
-    """One spelling for names that look alike: compatibility forms joined, invisible characters and marks removed,
+def _keeps(mark, base) -> bool:
+    """Vowel signs of Hindi, Thai and similar scripts are letters of the name, not decoration. They stay when they stand on a letter of their own script."""
+    script = unicodedata.name(mark, '').split(' ')[0]
+    return script not in ('', 'COMBINING', 'VARIATION', 'ARABIC', 'HEBREW') and unicodedata.name(base, '').startswith(script + ' ')
+
+def _skeleton(value, accents=True) -> str:
+    """One spelling for names that look alike: compatibility forms resolved, accents, other marks and invisible characters removed,
     look-alike letters written as the ASCII letter they imitate, case removed.
     It catches the imitations in LOOKS_LIKE and every letter named after an ASCII letter, for example Cyrillic a and e.
-    A name written wholly in another script, say Greek, stays a different name. Names are not proof of identity."""
+    Letters outside the tables, digits (b0b) and letter pairs (rn for m) stay different. Names are not proof of identity."""
     if not isinstance(value, str): return ''
-    text = unicodedata.normalize('NFKC', value)
-    kept = [c for c in text if unicodedata.category(c) not in ('Cf', 'Cc', 'Cs', 'Co', 'Cn', 'Mn', 'Me') and c not in BLANK]
-    return ''.join(_letter(c) for c in kept).strip().casefold()
+    text = unicodedata.normalize('NFKD' if accents else 'NFKC', ' '.join(value.split()) if accents else value)      # NFKC would join letter and accent again, and the accent would stay
+    kept, base = [], ' '
+    for c in text.casefold():
+        kind = unicodedata.category(c)
+        if kind in ('Cf', 'Cc', 'Cs', 'Co', 'Cn') or c in BLANK: continue
+        if kind in ('Mn', 'Me'):
+            if not (accents and _keeps(c, base)): continue
+        else: base = c
+        kept.append(c)
+    return ''.join(_letter(c, accents) for c in kept).strip().casefold()
 
 def _plain(text) -> str:
     """The text as it is seen: compatibility forms joined, invisible characters and outer spaces removed."""
@@ -101,7 +121,8 @@ class MemoryStore:
     def _check_policy(self, actor:str, key:str):
         if not isinstance(actor,str) or not actor: return False,'actor required'
         if not isinstance(key,str) or not key or len(key)>MAX_KEY_LEN: return False,'invalid key'
-        if key!=_plain(key) or _mixed(key) or _skeleton(key)!=key.casefold() or {'.','..'} & set(re.split(r'[/\\]',key)): return False,'invalid key'
+        if key!=_plain(key) or _mixed(key) or _skeleton(key, accents=False)!=key.casefold() or {'.','..'} & {part.strip() for part in re.split(r'[/\\:]',key)}: return False,'invalid key'
+        if self.policy.get('namespaces') and ('' in re.split(r'[/\\]',key) or re.search(r'%[0-9A-Fa-f]{2}',key)): return False,'invalid key'      # another program could read these as another path
         if not _plain(actor) or _mixed(actor): return False,'invalid actor'
         p=self.policy
         same=_skeleton
